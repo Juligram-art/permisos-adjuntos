@@ -77,6 +77,16 @@
     const staff=activeStaff(data,day), absent=data.records.filter(r=>r.date===day);
     return {total:staff.length,absent,working:staff.length-new Set(absent.map(r=>r.staffId)).size};
   }
-  const api={normalize,validDate,validYear,defaultYear,activeStaff,datesInRange,validateYear,migrate,createYear,addPermissions,daily};
+  function removeStaff(data,id,day) {
+    const member=data.staff.find(s=>s.id===id);
+    if(!member || !validDate(day) || Number(day.slice(0,4))!==data.year || day<member.from || (member.to && day>member.to))
+      throw Error('Elige un día en que el adjunto esté activo.');
+    const last=new Date(Date.parse(day+'T00:00:00Z')-86400000).toISOString().slice(0,10);
+    const staff=day===member.from ? data.staff.filter(s=>s.id!==id)
+      : data.staff.map(s=>s.id===id ? {...s,to:last} : s);
+    const records=data.records.filter(r=>r.staffId!==id || r.date<day);
+    return validateYear({...data,staff,records});
+  }
+  const api={removeStaff,normalize,validDate,validYear,defaultYear,activeStaff,datesInRange,validateYear,migrate,createYear,addPermissions,daily};
   if (typeof module !== 'undefined' && module.exports) module.exports=api; else root.PermisosCore=api;
 })(typeof window === 'undefined' ? globalThis : window);

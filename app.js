@@ -33,10 +33,10 @@ const staffName=(d,id)=>d.staff.find(s=>s.id===id)?.name||'Adjunto desconocido',
 function renderOptions(){
   options($('year-select'),Object.keys(state.years).sort().reverse().map(y=>[y,y]),null);$('year-select').value=String(year);
   const staff=data().staff.slice().sort((a,b)=>a.name.localeCompare(b.name,'es'));
-  options($('staff'),staff.map(s=>[s.id,s.name]),'Selecciona un adjunto');
+
   options($('reason'),data().reasons.filter(r=>r.active).map(r=>[r.id,r.code===r.label?r.code:`${r.label} · ${r.code}`]),'Selecciona un motivo');
   options($('list-staff'),staff.map(s=>[s.id,s.name]),'Todos');options($('list-reason'),data().reasons.map(r=>[r.id,r.code]),'Todos');
-  $('staff-hint').textContent=`${data().staff.length} adjuntos en la plantilla de ${year}. Las altas y bajas determinan la disponibilidad.`;
+
   for(const id of ['date','end-date','new-staff-from']){$(id).min=`${year}-01-01`;$(id).max=`${year}-12-31`;}
   $('new-staff-from').value=`${year}-01-01`;$('new-year').value=year+1;
 }
@@ -44,6 +44,10 @@ function updateSummary(){
   $('end-date').setCustomValidity('');let days=[],message='';
   if($('date').value)try{days=C.datesInRange($('date').value,$('end-date').value,$('include-weekends').checked);if(!days.length)message='No hay días: incluye fines de semana o cambia el intervalo.';}catch(e){message=e.message;$('end-date').setCustomValidity(message);}
   $('range-preview').textContent=message||(days.length?`${days.length} días de permiso · ${$('include-weekends').checked?'Incluye fines de semana':'Solo lunes a viernes'}`:'Selecciona la fecha de inicio.');
+  const ref=days[0]||$('date').value||(year===thisYear?todayISO():year+'-12-31');
+  const available=C.activeStaff(data(),ref).filter(s=>!s.to||!days.length||s.to>=days[days.length-1]).sort((a,b)=>a.name.localeCompare(b.name,'es'));
+  options($('staff'),available.map(s=>[s.id,s.name]),'Selecciona un adjunto');
+  $('staff-hint').textContent=available.length+' adjuntos activos '+(days.length>1?'en el intervalo seleccionado.':'el '+formatDate(ref)+'.')+' Cambia la fecha para consultar otra plantilla.';
   $('summary-staff').textContent=$('staff').value?staffName(data(),$('staff').value):'Sin seleccionar';
   $('summary-date').textContent=$('end-date').value?`${formatDate($('date').value)} → ${formatDate($('end-date').value)} · ${days.length} días`:formatDate($('date').value);
   $('summary-reason').textContent=data().reasons.find(r=>r.id===$('reason').value)?.label||'Sin seleccionar';
@@ -104,12 +108,57 @@ function renderList(){
   $('list-empty').hidden=rows.length>0;$('page-label').textContent=`Página ${page} de ${pages} · 20 por página`;$('previous-page').disabled=page===1;$('next-page').disabled=page===pages;$('undo-delete').hidden=!undo||undo.year!==year;
 }
 function inputField(form,label,type,value,maxLength){const wrap=document.createElement('label');wrap.textContent=label;const input=document.createElement('input');input.type=type;input.value=value;if(maxLength)input.maxLength=maxLength;if(type==='date'){input.min=`${year}-01-01`;input.max=`${year}-12-31`;}wrap.append(input);form.append(wrap);return input;}
+function openRemoval(member){
+  if(!canEdit())return;
+  const source=data(),dialog=$('staff-dialog'),date=$('remove-from'),check=$('discard-records');
+  $('staff-title').textContent='Quitar a '+member.name;
+  $('staff-scope').textContent='Solo se modifica la plantilla de '+year+'. Se conserva el historial anterior a la fecha elegida.';
+  date.min=member.from;
+  date.max=member.to||year+'-12-31';
+  const today=todayISO();
+  date.value=today>=date.min&&today<=date.max?today:date.min;
+  function preview(){
+    check.checked=false;
+    const valid=date.validity.valid;
+    $('confirm-removal').disabled=!valid;
+    $('staff-warning').hidden=true;
+    check.required=false;
+    if(!valid){$('staff-impact').textContent='Elige una fecha dentro del periodo activo.';return;}
+    const next=C.removeStaff(source,member.id,date.value);
+    const count=source.records.length-next.records.length;
+    const total=C.daily(next,date.value).total;
+    $('staff-impact').textContent='Plantilla el '+formatDate(date.value)+': de '+(total+1)+' a '+total+' adjuntos.'+(date.value===member.from?' Se eliminará su ficha de este año.':'');
+    $('staff-warning').hidden=!count;
+    check.required=count>0;
+    $('discard-label').textContent='Acepto borrar los permisos de esta persona desde esa fecha ('+count+' registros).';
+  }
+  date.oninput=preview;
+  $('cancel-removal').onclick=()=>dialog.close();
+  $('staff-removal').onsubmit=async e=>{
+    e.preventDefault();
+    if(!canEdit()||data()!==source){dialog.close();return;}
+    const day=date.value,next=C.removeStaff(source,member.id,day);
+    if(next.records.length<source.records.length&&!check.checked)return;
+    dialog.close();
+    if(await changeYearData(next)){
+      if(undo?.year===year&&undo.record.staffId===member.id&&undo.record.date>=day){undo=null;renderList();}
+      notice(member.name+' deja de contar desde el '+formatDate(day)+'.');
+    }
+  };
+  preview();
+  dialog.showModal();
+}
 function renderSettings(){
   $('settings-year').textContent=`Estos cambios afectan solo a ${year}. Los demás años conservan su configuración.`;$('staff-settings').replaceChildren();
-  data().staff.forEach(s=>{
+  if(role==='editor')data().staff.forEach(s=>{
     const f=document.createElement('form');f.className='settings-row';f.setAttribute('aria-label',`Modificar adjunto ${s.name}`);
     const name=inputField(f,'Nombre','text',s.name,80),from=inputField(f,'Alta (incluida)','date',s.from),to=inputField(f,'Último día activo (opcional)','date',s.to);name.required=true;from.required=true;
-    const b=document.createElement('button');b.type='submit';b.className='secondary';b.textContent='Guardar adjunto';f.append(b);
+    const b=document.createElement('button');b.type='submit';b.className='secondary';b.textContent='Guardar adjunto';
+    const actions=document.createElement('div'),remove=document.createElement('button');
+    remove.type='button';remove.className='remove';remove.textContent='Quitar adjunto';
+    remove.setAttribute('aria-label','Quitar adjunto '+s.name);
+    remove.onclick=()=>openRemoval(s);
+    actions.append(b,remove);f.append(actions);
     f.addEventListener('submit',async e=>{e.preventDefault();if(!canEdit()||!f.reportValidity())return;const next=clone(data());Object.assign(next.staff.find(v=>v.id===s.id),{name:name.value.trim(),from:from.value,to:to.value});if(await changeYearData(next))notice('Adjunto actualizado. El recuento respeta sus fechas de alta y baja.');});$('staff-settings').append(f);
   });
   $('reason-settings').replaceChildren();data().reasons.forEach(r=>{
